@@ -24,6 +24,12 @@ class EnvironmentSimulator:
     # environmental constants
     HAZARD_PENALTY = 1
 
+    def __init__(self, *, grid_min: int = 0, grid_max: int = 10):
+        if isinstance(grid_min, bool) or isinstance(grid_max, bool) or not isinstance(grid_min, int) or not isinstance(grid_max, int) or grid_min > grid_max:
+            raise ValueError("grid bounds must be ordered integers")
+        self.GRID_MIN = grid_min
+        self.GRID_MAX = grid_max
+
     # --------------------------------------------------
     # STEP TRANSITION
     # --------------------------------------------------

@@ -1,6 +1,7 @@
 import math
 
 from environment.policy_matrix import PolicyMatrix
+from environment.action_space import ActionType
 
 
 class StimulusEncoder:
@@ -24,9 +25,11 @@ class StimulusEncoder:
     EDGE_STRENGTH = 0.175
     EDGE_RADIUS = 2.0
 
-    def __init__(self):
+    def __init__(self, *, grid_min: int = 0, grid_max: int = 10):
 
         self.policy = PolicyMatrix()
+        self.GRID_MIN = grid_min
+        self.GRID_MAX = grid_max
 
     def encode(self, state, runtime):
 
@@ -187,14 +190,14 @@ class StimulusEncoder:
         edge_strength = self.EDGE_STRENGTH
         edge_radius = self.EDGE_RADIUS
 
-        if x < edge_radius:
-            dir_x += edge_strength * (edge_radius - x)
+        if x < self.GRID_MIN + edge_radius:
+            dir_x += edge_strength * (self.GRID_MIN + edge_radius - x)
 
         if x > self.GRID_MAX - edge_radius:
             dir_x -= edge_strength * (x - (self.GRID_MAX - edge_radius))
 
-        if y < edge_radius:
-            dir_y += edge_strength * (edge_radius - y)
+        if y < self.GRID_MIN + edge_radius:
+            dir_y += edge_strength * (self.GRID_MIN + edge_radius - y)
 
         if y > self.GRID_MAX - edge_radius:
             dir_y -= edge_strength * (y - (self.GRID_MAX - edge_radius))
@@ -204,6 +207,9 @@ class StimulusEncoder:
         # --------------------------------------------------
 
         policy_weights = self.policy.compute(dir_x, dir_y)
+
+        if state.targets and abs(state.targets[0][0] - x) + abs(state.targets[0][1] - y) <= 1:
+            policy_weights = {action: float(action == ActionType.ENGAGE) for action in policy_weights}
 
         runtime.policy_bias = policy_weights
 

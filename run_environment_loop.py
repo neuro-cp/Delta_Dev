@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parent
 
 # store experiment separately
 EPISODE_DIR = ROOT / "episodes_barrier_test"
-EPISODE_DIR.mkdir(exist_ok=True)
 
 
 # --------------------------------------------------
@@ -24,6 +23,7 @@ EPISODE_DIR.mkdir(exist_ok=True)
 # --------------------------------------------------
 
 AGENT_START = (2, 2)
+GRID_MAX = 12
 
 TARGETS = [
     (12, 3)
@@ -113,6 +113,7 @@ def wait_for_homeostasis(runtime, region="pfc", decline_required=5, max_steps=10
 
 def next_episode_path():
 
+    EPISODE_DIR.mkdir(exist_ok=True)
     existing = sorted(EPISODE_DIR.glob("episode_*"))
 
     if not existing:
@@ -187,7 +188,7 @@ def main():
 
         ep_path = next_episode_path()
 
-        loop = EnvironmentRuntimeLoop(runtime, episode_dir=ep_path)
+        loop = EnvironmentRuntimeLoop(runtime, episode_dir=ep_path, grid_max=GRID_MAX)
 
         initial_state = WorldState(
             agent_position=AGENT_START,

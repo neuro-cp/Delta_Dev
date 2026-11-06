@@ -21,3 +21,4 @@ class WorkingItem:
     strength: float
     created_step: int
     source: Optional[str] = None
+    last_decay_step: Optional[int] = None

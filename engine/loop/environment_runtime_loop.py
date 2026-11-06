@@ -27,12 +27,14 @@ class EnvironmentRuntimeLoop:
     environment transition
     """
 
-    def __init__(self, runtime, episode_dir: Path | None = None):
+    def __init__(self, runtime, episode_dir: Path | None = None, *, grid_min: int = 0, grid_max: int = 10, rng=None, controller=None):
 
         self.runtime = runtime
+        self.rng = rng if rng is not None else random
+        self.controller = controller
 
-        self.simulator = EnvironmentSimulator()
-        self.encoder = StimulusEncoder()
+        self.simulator = EnvironmentSimulator(grid_min=grid_min, grid_max=grid_max)
+        self.encoder = StimulusEncoder(grid_min=grid_min, grid_max=grid_max)
 
         # neural instrumentation
         self.activity_collector = StepActivityCollector(runtime)
@@ -44,6 +46,11 @@ class EnvironmentRuntimeLoop:
         self.previous_action: ActionType | None = None
 
     def run_episode(self, initial_state: WorldState):
+
+        lower, upper = self.simulator.GRID_MIN, self.simulator.GRID_MAX
+        for position in [initial_state.agent_position, *initial_state.targets]:
+            if len(position) != 2 or not all(isinstance(coordinate, int) and not isinstance(coordinate, bool) and lower <= coordinate <= upper for coordinate in position):
+                raise ValueError("agent or target is outside the configured grid")
 
         state = initial_state
         episode_history = []
@@ -62,7 +69,11 @@ class EnvironmentRuntimeLoop:
             # 1. Encode world state into neural stimulation
             # --------------------------------------------------
 
+            if self.controller is not None and callable(getattr(self.controller, "observe", None)):
+                self.controller.observe(state.clone())
             self.encoder.encode(state, self.runtime)
+            if self.controller is not None:
+                self.controller.prepare(self.runtime)
 
             # --------------------------------------------------
             # 2. Step neural runtime
@@ -92,6 +103,8 @@ class EnvironmentRuntimeLoop:
             )
 
             step_activity["reversal"] = reversal
+            if self.controller is not None:
+                step_activity["neural_action"] = self.controller.last_decision
             self.activity_writer.append(step_activity)
 
             # --------------------------------------------------
@@ -141,13 +154,15 @@ class EnvironmentRuntimeLoop:
         """
 
         # navigation policy generated during encoding
+        if self.controller is not None:
+            return self.controller.select(self.runtime, rng=self.rng)
         policy = getattr(self.runtime, "policy_bias", None)
 
         if policy:
-            return sample_action(policy)
+            return sample_action(policy, rng=self.rng)
 
         # fallback safety
-        return random.choice(ALL_ACTIONS)
+        return self.rng.choice(ALL_ACTIONS)
 
     # --------------------------------------------------
     # ACTION REVERSAL DIAGNOSTIC

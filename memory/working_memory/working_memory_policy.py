@@ -57,7 +57,10 @@ class WorkingMemoryPolicy:
         *,
         current_step: int,
     ) -> WorkingItem:
-        age = current_step - item.created_step
+        previous_step = item.created_step if item.last_decay_step is None else item.last_decay_step
+        age = current_step - previous_step
+        if age < 0:
+            raise ValueError("working memory cannot decay backwards in time")
 
         effective_decay = self._decay_rate * self._decay_bias
         new_strength = item.strength * (effective_decay ** age)
@@ -68,6 +71,7 @@ class WorkingMemoryPolicy:
             strength=new_strength,
             created_step=item.created_step,
             source=item.source,
+            last_decay_step=current_step,
         )
 
     def should_evict(

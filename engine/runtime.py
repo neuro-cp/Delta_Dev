@@ -76,7 +76,10 @@ class BrainRuntime:
     DECISION_RELIEF_THRESHOLD = 0.47
     DECISION_SUSTAIN_STEPS = 5
 
-    def __init__(self, brain: Dict[str, Any], dt: float = 0.01):
+    def __init__(self, brain: Dict[str, Any], dt: float = 0.01, *, competition_trace_path: str | Path | None = None,
+                 connectivity_mode: str = "legacy"):
+        if connectivity_mode not in {"legacy", "delayed", "targeted"}:
+            raise ValueError("connectivity_mode must be 'legacy', 'delayed', or 'targeted'")
         self.brain = brain
         self.dt = float(dt)
         self.time = 0.0
@@ -103,6 +106,7 @@ class BrainRuntime:
             inhibition_strength=0.55,
             persistence_gain=0.15,
             dominance_tau=0.75,
+            trace_path=competition_trace_path,
         )
 
         # ---------------- BG persistence ----------------
@@ -195,6 +199,8 @@ class BrainRuntime:
         self.region_states: Dict[str, Dict[str, Any]] = {}
         self._all_pops: List[PopulationModel] = []
         self._stim_queue: List[Tuple[str, Optional[str], Optional[int], float]] = []
+        self.connectivity_mode = connectivity_mode
+        self._pending_connectivity: Dict[int, Tuple[PopulationModel, float]] = {}
         self._region_key_by_label: Dict[str, str] = {}
         self._urgency_gain: float = 1.0
 
@@ -422,6 +428,11 @@ class BrainRuntime:
         # 1. Reset inputs + apply stimuli
         for p in self._all_pops:
             p.input = 0.0
+
+        # Connectivity generated at the end of the prior step arrives now.
+        for p, amount in self._pending_connectivity.values():
+            p.input += amount
+        self._pending_connectivity.clear()
 
         for region_key, pop_id, idx, mag in self._stim_queue:
             pops = self.region_states.get(region_key, {}).get("populations", {})
@@ -911,13 +922,16 @@ class BrainRuntime:
             if not outputs:
                 continue
 
-            src_pops = [p for plist in state["populations"].values() for p in plist]
-            if not src_pops:
-                continue
-
-            src_drive = sum(p.output() for p in src_pops) / len(src_pops)
-
             for out in outputs:
+                source_population = out.get("source_population") if self.connectivity_mode == "targeted" else None
+                if source_population:
+                    src_pops = [p for name, plist in state["populations"].items()
+                                if str(name).lower() == str(source_population).lower() for p in plist]
+                else:
+                    src_pops = [p for plist in state["populations"].values() for p in plist]
+                if not src_pops:
+                    continue
+                src_drive = sum(p.output() for p in src_pops) / len(src_pops)
                 target_label = (
                     out.get("target")
                     or out.get("region")
@@ -984,7 +998,7 @@ class BrainRuntime:
         if not target_population:
             for plist in pops_map.values():
                 for p in plist:
-                    p.input += amount
+                    self._add_connectivity_input(p, amount)
             return
 
         # Normalize label
@@ -993,7 +1007,7 @@ class BrainRuntime:
         # Direct hit
         if tp in pops_map:
             for p in pops_map[tp]:
-                p.input += amount
+                self._add_connectivity_input(p, amount)
             return
 
         # Case-insensitive hit
@@ -1001,7 +1015,7 @@ class BrainRuntime:
         for k in pops_map.keys():
             if str(k).lower() == tp_lower:
                 for p in pops_map[k]:
-                    p.input += amount
+                    self._add_connectivity_input(p, amount)
                 return
 
         # ------------------------------------------------------------
@@ -1017,15 +1031,23 @@ class BrainRuntime:
             if a or b:
                 if a:
                     for p in a:
-                        p.input += amount
+                        self._add_connectivity_input(p, amount)
                 if b:
                     for p in b:
-                        p.input += amount
+                        self._add_connectivity_input(p, amount)
                 return
 
         # If we get here, the target pop doesn't exist in this region.
         # We intentionally no-op (silent) to avoid destabilizing runtime.
         return
+
+    def _add_connectivity_input(self, population: PopulationModel, amount: float) -> None:
+        if self.connectivity_mode == "legacy":
+            population.input += amount
+            return
+        key = id(population)
+        _, previous = self._pending_connectivity.get(key, (population, 0.0))
+        self._pending_connectivity[key] = (population, previous + amount)
 
     # ============================================================
     # post-decision API

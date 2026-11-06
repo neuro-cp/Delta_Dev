@@ -72,14 +72,23 @@ class PolicyMatrix:
         return weights
 
 
-def sample_action(weights):
+def sample_action(weights, *, rng=None):
 
-    r = random.random()
+    if not weights or any(not math.isfinite(prob) or prob < 0 for prob in weights.values()):
+        raise ValueError("action weights must be finite and nonnegative")
+    if not math.isclose(math.fsum(weights.values()), 1.0, rel_tol=1e-9, abs_tol=1e-12):
+        raise ValueError("action weights must sum to one")
+    r = (rng if rng is not None else random).random()
+    if not math.isfinite(r) or not 0.0 <= r < 1.0:
+        raise ValueError("random draw must be in [0, 1)")
     cumulative = 0.0
+    last_positive = None
 
     for action, prob in weights.items():
+        if prob > 0:
+            last_positive = action
         cumulative += prob
-        if r <= cumulative:
+        if r < cumulative:
             return action
 
-    return list(weights.keys())[-1]
+    return last_positive

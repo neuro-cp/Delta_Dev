@@ -38,6 +38,7 @@ class WorkingMemoryRuntimeHook:
         return {
             "current_step": self._current_step,
             "count": len(items),
+            "keys": [i.key for i in items],
             "total_strength": sum(i.strength for i in items),
             "decay_bias": getattr(policy, "_decay_bias", 1.0),
             "items": [
@@ -45,6 +46,7 @@ class WorkingMemoryRuntimeHook:
                     "key": i.key,
                     "strength": i.strength,
                     "created_step": i.created_step,
+                    "last_decay_step": i.last_decay_step,
                     "source": i.source,
                 }
                 for i in items

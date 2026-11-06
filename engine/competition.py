@@ -35,12 +35,7 @@ class CompetitionKernel:
     # Trace logging (authoritative diagnostic channel)
     # ============================================================
 
-    TRACE_PATH = Path(
-        r"C:\Users\Admin\Desktop\neural framework\kernel_dominance_trace.csv"
-    )
-
-    _trace_initialized: bool = False
-    _trace_step: int = 0
+    TRACE_PATH: Path | None = None
 
     # ============================================================
     # Init
@@ -56,6 +51,7 @@ class CompetitionKernel:
         contrast_gain: float = 1.0,
         epsilon_bias: float = 0.0,
         channel_key: str = "subpopulation",
+        trace_path: str | Path | None = None,
     ):
         # Core parameters
         self.inhibition_strength = float(inhibition_strength)
@@ -70,6 +66,9 @@ class CompetitionKernel:
         self.epsilon_bias = float(epsilon_bias)
 
         self.channel_key = channel_key
+        self.TRACE_PATH = Path(trace_path) if trace_path is not None else None
+        self._trace_initialized = False
+        self._trace_step = 0
 
         # Internal state: smoothed dominance per channel
         self._dominance: Dict[str, float] = {}
@@ -261,11 +260,14 @@ class CompetitionKernel:
         One row per channel, per apply().
         """
 
+        if self.TRACE_PATH is None:
+            return
+
         if not self.TRACE_PATH.parent.exists():
             self.TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
         if not self._trace_initialized:
-            with open(self.TRACE_PATH, "w", encoding="utf-8") as f:
+            with open(self.TRACE_PATH, "x", encoding="utf-8") as f:
                 f.write(
                     "step,time,channel,effective_output,inst_dominance,"
                     "smooth_dominance,winner,delta\n"

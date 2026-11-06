@@ -37,6 +37,7 @@ class AttentionRuntimeHook:
 
         return {
             "count": len(items),
+            "gains": dict(raw_gains),
             "raw_gains": raw_gains,
             "biased_gains": biased_gains,
             "bias": dict(self._gain_bias),
