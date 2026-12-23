@@ -1,5 +1,25 @@
 # DELTA Architecture
 
+## Client Boundaries
+
+Conversation, coding, automation and future sensory interfaces are clients,
+not owners of the substrate. The local assistant calls CognitiveCycle with
+scoped working memory. A stable operator address identifies a slot; an
+immutable version and its evidence identify what was true for that turn.
+Correcting retrieval, revising a value and excluding a context are different
+operations. Feedback alters selection, never the value of a lesson.
+
+A local forecast may direct a question but cannot answer it. The forecast
+must be recorded before the later operator lesson. Predictions, recalled
+answers, unverified public summaries and model proposals cannot validate
+themselves. Only approved public titles and a bounded related public term
+may enter the current network adapter. No private conversation upload.
+
+The reduced attention circuit and the opt-in whole-network simulator are
+distinct experiments. A simulated choice is not an execution permission.
+Preserve historical dynamics as controls; require causal, task-level evidence
+before changing a default.
+
 ## What Delta Is
 
 Delta is a persistent cognitive substrate. Its purpose is to accumulate

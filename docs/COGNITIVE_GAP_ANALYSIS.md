@@ -1,5 +1,24 @@
 # DELTA Cognitive Gap Analysis
 
+## Assistant experiments: 2026-12-22
+
+The local assistant now supports reversible cue learning and limited
+relation transfer across explicitly structured notes. Correctly predicting
+a missing field is different from matching a label: predictions remain
+blind until a later lesson arrives. Repeated notes and model text cannot
+stand in for independent observations. These measures do not establish
+open-domain induction, transferable tool use, comprehension or general
+agency. A deterministic numerical grammar and a public summary adapter
+are the only new experimental action spaces.
+
+The original PFC signal path passed matched direct stimulation, isolation
+and reversal in opt-in coupled mode. Switching took 117-118 integration
+steps after input changes. Direct injection does not test perception,
+symbol grounding or learned action policies. The reduced competitive circuit can
+select memories in the assistant, but a linear alternative matched its
+synthetic alias accuracy. The October assessment below describes a
+different runtime, not this assistant or the coupled experiment.
+
 ## Existing Capabilities
 
 - Explicit cognitive cycle: observe, attend, interpret/reason, relate, evaluate,

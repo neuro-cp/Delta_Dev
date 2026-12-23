@@ -232,7 +232,11 @@ class ModelSession:
     Controls lifecycle of a single active model instance.
     """
 
-    def __init__(self, *, n_gpu_layers: int | None = None) -> None:
+    def __init__(self, *, n_gpu_layers: int | None = None, quiet: bool = False,
+                 threads: int | None = None, token_limit: int | None = None) -> None:
+        self._quiet = quiet
+        self._threads = threads
+        self._token_limit = token_limit
         self._current_model: Optional[ModelSpec] = None
         self._engine: Optional[Llama] = None
         self._n_gpu_layers = self._resolve_gpu_layers(n_gpu_layers)
@@ -247,10 +251,11 @@ class ModelSession:
                 return
             self.unload()
 
-        print(f"[ModelSession] Loading model: {model_spec.name}")
-        print(f"[ModelSession] Path: {model_spec.path}")
+        if not self._quiet:
+            print(f"[ModelSession] Loading model: {model_spec.name}")
+            print(f"[ModelSession] Path: {model_spec.path}")
 
-        cpu_threads = max(2, os.cpu_count() // 2)
+        cpu_threads = self._threads or max(2, (os.cpu_count() or 2) // 2)
 
         self._engine = Llama(
             model_path=model_spec.path,
@@ -270,7 +275,8 @@ class ModelSession:
         if self._current_model is None or self._engine is None:
             raise RuntimeError("ModelSession.generate() called with no active model")
 
-        print(f"[ModelSession] Generating with {self._current_model.name}\n")
+        if not self._quiet:
+            print(f"[ModelSession] Generating with {self._current_model.name}\n")
 
         full_text = ""
 
@@ -334,7 +340,8 @@ ws ::= [ \t\n\r]*
                 continue
 
             # Print live (streaming)
-            print(token, end="", flush=True)
+            if not self._quiet:
+                print(token, end="", flush=True)
 
             full_text += token
             token_count += 1
@@ -348,12 +355,29 @@ ws ::= [ \t\n\r]*
 
             running_conf = min(1.0, running_conf)
 
-        print("\n")  # clean newline after completion
+        if not self._quiet:
+            print("\n")
 
         # Optional debug (remove later)
         # print(f"[STREAM CONF] {running_conf:.3f}")
 
         return full_text.strip()
+
+    def chat(self, messages: list[dict[str, str]]) -> str:
+        """One bounded proposal using the local GGUF chat template, without tools."""
+        if self._engine is None:
+            raise RuntimeError("No active local model")
+        result = self._engine.create_chat_completion(
+            messages=messages, max_tokens=self._resolve_max_tokens(),
+            temperature=0.15, stream=False,
+        )
+        choice = result["choices"][0]
+        answer = str(choice["message"].get("content") or "").strip()
+        if not answer:
+            raise ValueError("The model returned no answer.")
+        if choice.get("finish_reason") == "length":
+            answer += "\n\n[Response limit reached.]"
+        return answer
 
     # ------------------------------------------------------------
     # Unload
@@ -363,7 +387,8 @@ ws ::= [ \t\n\r]*
         if self._current_model is None:
             return
 
-        print(f"[ModelSession] Unloading model: {self._current_model.name}")
+        if not self._quiet:
+            print(f"[ModelSession] Unloading model: {self._current_model.name}")
 
         self._engine = None
         self._current_model = None
@@ -389,6 +414,8 @@ ws ::= [ \t\n\r]*
             return 0
 
     def _resolve_max_tokens(self) -> int:
+        if self._token_limit is not None:
+            return self._token_limit
         raw = os.getenv("DELTA_MAX_TOKENS", "").strip()
         if not raw:
             return 1000

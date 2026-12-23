@@ -1,5 +1,32 @@
 # DELTA Roadmap
 
+## Delivery gate - 2026-12-22
+
+Current priority: one local assistant, substrate-owned reasoning and learning,
+bounded curiosity and reproducible comparisons. Reuse the canonical cycle.
+Validate cross-session operator memory, context exclusions, learned numerical
+methods, controlled idle work, local-model replacement and traceable sources.
+Do not conflate a simulated population, a good synthetic test score, or an LLM
+response with independent understanding. Compare matched non-neural controls
+and retain negative findings. See latest UPDATE entry before reading older phases.
+
+Implemented in the assistant client: current-version addressing, supervised
+cue and predicate learning, scoped context corrections, exact link following,
+demonstration-based numerical methods, blind local forecasts and opt-in
+one-hop public research. The coupled whole-network experiment is separate.
+Before making that path authoritative, demonstrate reliable abstention and
+reversal under perturbations, then compare held-out task outcomes and cost
+against both the reduced circuit and a matched linear control. Require real
+independent outcomes before claiming better calibration or general learning.
+
+December 22 gate: passed the narrow one-hour scripted continuity run,
+held-out structured role transfer, two real local-model substitutions, live
+idle forecast/reload, browser and protocol flows. Coupled network passed
+controlled A/B signal tests but remains outside the assistant decision path.
+Open gates: held-out behavioral advantage over cheaper controls, reliable
+cross-file crash recovery, broader language and independent calibration.
+See ASSISTANT_VALIDATION.md. Do not add new top-level regions to compensate.
+
 ## Current Phase
 
 TP7 longitudinal stability and human evaluation is complete. The current

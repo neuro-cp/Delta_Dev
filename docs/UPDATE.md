@@ -1,5 +1,14 @@
 # DELTA Update Log
 
+## December 22, 2026: assistant research checkpoint
+
+This branch adds the local persistent assistant and opt-in coupled PFC
+experiment to the prior neural research snapshot. Read ASSISTANT_VALIDATION.md
+and PFC_VIABILITY_ASSESSMENT.md for evidence, limits and reproduction.
+43 focused checks passed on an isolated export of this publication tree.
+Broader measurements in those reports were made on the mixed development
+checkout, not this published tree. The historical log follows unchanged.
+
 This is the canonical running handoff log for Delta development. A new Codex
 session should read `docs/ARCHITECTURE.md`, then `docs/ROADMAP.md`, then this
 file before making changes.

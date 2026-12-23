@@ -1,5 +1,52 @@
 # PFC Viability Assessment
 
+## December 22 follow-up: coupled mode only
+
+Legacy, delayed and targeted modes remain controls. The new optional
+`coupled` mode uses sender-side projection signs, loads nested dynamics,
+starts tonic error correction at zero and scales that controller by dt.
+Matched phenotypes are applied per population and channel in PFC and
+striatum. L2/3 excites the policy populations. The policies drive interleaved
+output assemblies and L6, with delayed shared inhibition. D1 carries two
+policy channels; D2 is an indirect pathway, not a competing action. GPi relief
+scales thalamic input; TRN shunts it. Unscaled subtraction silenced MD in
+the first prototype. Transient competitive inhibition now survives to the
+next integration step. The original executive toggle remains off.
+
+The latch requires dominance, relief and a sustained, consistent winner.
+Both policy and output populations must agree, above an activity floor and
+a paired-difference noise margin. This is a heuristic, not a significance
+test. A sustained challenger may supersede a prior decision. Only commitment
+edges reach episodic and decision-effect hooks. The most recent commitment
+is not evidence that the stimulus is still present.
+
+Five matched seeds x seven conditions x 300 steps at dt=0.25 (10,500 steps
+per variant). First variant: 2/5 false rest commitments, 2/5 false disconnected
+commitments and 0/5 latch reversals even though dominance reversed. Adding
+policy evidence and rearming removed rest errors but left one disconnected
+false choice. Requiring actual projection evidence removed that error.
+Final: 10/10 directional choices, 15/15 neutral controls without commitment,
+5/5 A-to-B reversals and 5/5 A choices with shared inhibition ablated.
+Directional first commitments occurred on steps 30-39. Reversals changed
+input at step 151; B committed at steps 267-268. No sampled nonfinite
+activity or upper clamp in those 35 trials. Removing the brake raised mean
+A activity at step 200 from approximately 0.426 to 0.506.
+
+Reproduce: `tools/audit_pfc_viability.py --channels --steps 300 --seed 13`
+using .venv311 Python; repeat for 29, 47, 71, 103. These are development
+seeds reused while fixing defects. Direct injection is a signal-flow test,
+not proof of learning, navigation, sensory grounding or biological validity.
+The full circuit is not the default assistant. Test new seeds, task-level
+outcomes, opposite reversals, weak cues and other time steps before promotion.
+
+Fresh follow-up, seeds 293 and 773, same dt, 300 steps each. B at 0.4 for
+steps 1-150, then A at 0.4: commitments B30/A268 and B37/A267, two decision
+trace events each, final adapter channel A. Six additional runs (rest,
+equal A and B at 0.4, B alone at 0.004 for all 300 steps, both seeds)
+produced zero commitments or decision events. These probes did not change
+the code. Remaining uncertainty is predominately task-level behavior and
+sensitivity to integration time, not whether this specific path carries input.
+
 ## Scope
 
 This assessment concerns the compiled `human_default` / `awake` /

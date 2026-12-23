@@ -1,5 +1,52 @@
 # DELTA
 
+## Local assistant (December 2026 working tree)
+
+On this Windows checkout, double-click **Start Delta.cmd** or run:
+
+```powershell
+.\.venv311\Scripts\python.exe tools\delta_assistant.py --open
+```
+
+The launcher uses the existing Python 3.11 environment. No Node build,
+API key or model is required for Delta-only operation. On a fresh machine
+create the environment with `py -3.11 -m venv .venv311`; local GGUF
+inference additionally requires a compatible `llama-cpp-python` installation.
+The default address is http://127.0.0.1:8765. Closing a tab does not stop
+the process. Use Settings > Stop Delta > Stop session, or Ctrl+C in its
+console. Reopen the launcher to continue. No automatic startup task.
+
+Try these in a new store:
+
+1. Teach a memory titled `Atlas / owner` with value `Mina`, then
+   `Mina / office` with value `West`. Ask "What is the office of the owner
+   of Atlas?" Use **Why?** to inspect attention.
+2. Teach `Boreal / owner` and `Dune / owner` with different names. Ask
+   "Who leads Atlas?" and use **Correct recall** to select its owner.
+   Repeat for Boreal. Now ask "Who leads Dune?" without correcting it.
+   Two distinct subjects can support transfer; conflicting lessons block
+   it. Use **Wrong context** for cue-based exclusions, not access control.
+3. Teach a skill named `Blend` using rows `2,6,4`, `3,9,6`, `7,5,6`
+   on separate lines and check `11,3,7`. Try `Blend 13, 21`. The skill
+   library searches short arithmetic programs, never arbitrary code.
+4. Teach `One / class`, `Two / class`, `Three / class` the same value.
+   Give One and Two the same depot using `One / depot` and `Two / depot`.
+   After 60-90 seconds idle, check Memory for a blind prediction. Teach
+   `Three / depot` independently to see whether the prediction matched.
+
+State lives in **plaintext** under `data/runtime/assistant/`. Use
+`--store PATH --port 8766` for a separate experiment. This is a trusted
+single-user development service, not a multi-user security boundary.
+Conversations have separate recent context but share notes and corrections.
+Delta only is the default. Optional local models supply unverified proposals.
+Public research is off by default. In Settings, queue a public title and
+enable research for Wikipedia summaries and one related public term. Do not
+queue private topics. Local idle forecasts work without the network.
+
+See `docs/ASSISTANT_VALIDATION.md` for measurements, the difference between
+the active reduced circuit and the experimental full network, and remaining
+limitations. The older console and runtime remain separate.
+
 DELTA is a **Developmental Cognitive Model** research project: a governed
 runtime around language-model capabilities rather than a claim that a single
 model is autonomously retraining itself.

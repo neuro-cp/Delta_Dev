@@ -46,6 +46,7 @@ class CognitiveLoop:
         ] = None,
         enable_recall: bool = True,
         enable_replay_prompt: bool = True,
+        context_resolver: Optional[Callable] = None,
     ) -> None:
         # ---------------------------------
         # Core inquiry / routing stack
@@ -97,6 +98,7 @@ class CognitiveLoop:
         # ---------------------------------
         self.executor = ResolutionExecutor(
             model_router=model_router,
+            context_resolver=context_resolver,
             answer_memory=self.answer_memory,
             recall_bridge=self.recall_bridge,
             replay_recall_pipeline=self._replay_recall_pipeline,
@@ -201,7 +203,7 @@ class CognitiveLoop:
         Fast answer memory stores successful textual outputs immediately.
         This is distinct from replay / semantic promotion.
         """
-        if not result.success:
+        if not result.success or "working_memory" in inquiry.metadata:
             return
 
         answer = result.output

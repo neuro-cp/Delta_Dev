@@ -1,17 +1,28 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
 from typing import Iterable, List
 
 from learning.region import LearningEngine, LearningStore
 from knowledge import PredictionEngine, SemanticKnowledgeStore
-from memory.persistent import MemoryStore
+from knowledge.semantic_record import SemanticKnowledgeRecord
+from memory.persistent import MemoryRecord, MemoryStore
 from memory.relationships import RelationshipStore
 from memory.working_memory import WorkingMemoryContextBuilder
 from orchestration.attention import AttentionService
 from orchestration.cycle.cycle_result import CognitiveCycleResult, CycleStageRecord
 from orchestration.loop.cognitive_loop import CognitiveLoop
 from orchestration.reflection import ReflectionEngine
+
+
+@dataclass(frozen=True)
+class CycleContext:
+    """A caller-scoped retrieval result. Empty sets are deliberate, never a global fallback."""
+
+    experiences: tuple[MemoryRecord, ...] = ()
+    concepts: tuple[SemanticKnowledgeRecord, ...] = ()
+    trace: dict = field(default_factory=dict)
 
 
 class CognitiveCycle:
@@ -54,7 +65,10 @@ class CognitiveCycle:
         self._learning = learning_engine or LearningEngine()
         self._working_memory = working_memory_builder or WorkingMemoryContextBuilder()
 
-    def run(self, prompt: str, *, tags: Iterable[str] = ()) -> CognitiveCycleResult:
+    def run(
+        self, prompt: str, *, tags: Iterable[str] = (), observation_source: str = "operator",
+        context: CycleContext | None = None,
+    ) -> CognitiveCycleResult:
         normalized_prompt = str(prompt).strip()
         if not normalized_prompt:
             raise ValueError("cycle prompt cannot be empty")
@@ -68,22 +82,25 @@ class CognitiveCycle:
         stages.append(
             CycleStageRecord(
                 stage="observe",
-                summary="Captured operator text input.",
-                metadata={"input_length": len(normalized_prompt)},
+                summary="Captured cycle text input.",
+                metadata={"input_length": len(normalized_prompt), "source": observation_source},
             )
         )
 
+        # The current input is working context, not a prior repeated experience.
+        recalled = (self._memory_store.recall(normalized_prompt, limit=8)
+                    if context is None else context.experiences)
+        scoped = {"context_trace": context.trace} if context is not None else {}
         observation = self._memory_store.add(
             text=normalized_prompt,
             kind="observation",
-            source="operator",
+            source=observation_source,
             layer="experience",
             tags=("cycle", "observation", *tuple(tags)),
-            metadata={"cycle_id": cycle_id},
+            metadata={"cycle_id": cycle_id, **scoped},
         )
         memory_ids.append(observation.memory_id)
 
-        recalled = self._memory_store.recall(normalized_prompt, limit=8)
         attended = self._attention.rank_memory(
             current_task=normalized_prompt,
             memories=recalled,
@@ -96,6 +113,7 @@ class CognitiveCycle:
                 metadata={
                     "candidate_count": len(recalled),
                     "attended_count": len(attended),
+                    **scoped,
                     "top_items": [
                         {
                             "item_id": item.item_id,
@@ -120,7 +138,7 @@ class CognitiveCycle:
             for item in attended
         ]
 
-        semantic_context = (
+        semantic_context = context.concepts if context is not None else (
             self._semantic_store.find_related(normalized_prompt)
             if self._semantic_store is not None
             else []
@@ -130,10 +148,10 @@ class CognitiveCycle:
         if self._prediction_engine is not None:
             prediction_context = [
                 prediction
-                for prediction in self._prediction_engine.all()
+                for prediction in self._prediction_engine.latest()
                 if prediction.status == "open"
                 and (
-                    not semantic_ids
+                    (not semantic_ids and context is None)
                     or prediction.source_concept_id in semantic_ids
                 )
             ][:5]
@@ -144,6 +162,7 @@ class CognitiveCycle:
             attended_context=attended_context,
             semantic_knowledge=semantic_context,
             predictions=prediction_context,
+            observation_source=observation_source,
         )
         stages.append(
             CycleStageRecord(
@@ -159,6 +178,7 @@ class CognitiveCycle:
                 "cycle_id": cycle_id,
                 "attended_context": attended_context,
                 "working_memory": working_memory.as_advisory_payload(),
+                **scoped,
             }
         )
         execution = result["result"]
@@ -179,23 +199,25 @@ class CognitiveCycle:
             )
         )
 
-        if execution.success:
+        if execution.success or context is not None:
             output_record = self._memory_store.add(
                 text=str(execution.output),
-                kind="orchestration_output",
+                kind="orchestration_output" if execution.success else "orchestration_failure",
                 source=f"delta:{execution.route_type}",
                 layer="experience",
-                confidence=float(execution.confidence),
-                tags=("cycle", "output", execution.route_type, *tuple(tags)),
+                confidence=float(execution.confidence) if execution.success else 0.0,
+                tags=("cycle", "output" if execution.success else "failure", execution.route_type, *tuple(tags)),
                 metadata={
                     "cycle_id": cycle_id,
                     "prompt_memory_id": observation.memory_id,
                     "prompt": normalized_prompt,
+                    **scoped,
+                    "artifacts": dict(execution.artifacts),
                 },
             )
             memory_ids.append(output_record.memory_id)
 
-            if self._relationship_store is not None:
+            if execution.success and self._relationship_store is not None:
                 relationship = self._relationship_store.add(
                     source_id=observation.memory_id,
                     target_id=output_record.memory_id,
@@ -218,7 +240,7 @@ class CognitiveCycle:
                 ),
                 CycleStageRecord(
                     stage="plan",
-                    summary="Deferred: planning region is not yet implemented.",
+                    summary="Deferred: proposal planning is performed by the runtime agency stage.",
                     metadata={"status": "pending"},
                 ),
                 CycleStageRecord(
@@ -293,7 +315,7 @@ class CognitiveCycle:
             [
                 CycleStageRecord(
                     stage="consolidate_knowledge",
-                    summary="Deferred: semantic consolidation is not yet implemented.",
+                    summary="Deferred: semantic consolidation is performed by the bounded runtime.",
                     metadata={
                         "status": "pending",
                         "learning_id": learning_record.learning_id,
@@ -301,7 +323,7 @@ class CognitiveCycle:
                 ),
                 CycleStageRecord(
                     stage="update_goals",
-                    summary="Deferred: goal state is not yet implemented.",
+                    summary="Deferred: automatic goal revision is not implemented.",
                     metadata={
                         "status": "pending",
                         "goal_candidate_count": len(learning_record.goal_candidates),

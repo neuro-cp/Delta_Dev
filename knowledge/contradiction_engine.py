@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import math
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -147,25 +148,55 @@ class ContradictionEngine:
         """
         Append a resolved contradiction revision without deleting either claim.
         """
+        if not any(item == contradiction for item in self.latest()) or contradiction.status == "resolved":
+            raise ValueError("contradiction must be current and unresolved")
+        if not isinstance(resolution, str) or not resolution.strip() or not isinstance(rationale, str) or not rationale.strip():
+            raise ValueError("resolution and rationale are required")
+        if not evidence_ids or any(not isinstance(item, str) or not item.strip() for item in evidence_ids):
+            raise ValueError("resolution requires nonempty evidence IDs")
+        normalized_evidence = list(dict.fromkeys(item.strip() for item in evidence_ids))
+        resolved_severity = float(severity if severity is not None else contradiction.severity)
+        if not math.isfinite(resolved_severity):
+            raise ValueError("resolution severity must be finite")
         revised = ContradictionRecord(
             contradiction_id=contradiction.contradiction_id,
             created_at=contradiction.created_at,
             claim_a_id=contradiction.claim_a_id,
             claim_b_id=contradiction.claim_b_id,
             reason=contradiction.reason,
-            severity=max(0.0, min(1.0, float(severity if severity is not None else contradiction.severity))),
+            severity=max(0.0, min(1.0, resolved_severity)),
             status="resolved",
-            resolution=str(resolution),
+            resolution=resolution.strip(),
             resolved_at=datetime.now(timezone.utc).isoformat(),
             metadata={
                 **contradiction.metadata,
-                "resolution_evidence_ids": list(dict.fromkeys(evidence_ids)),
-                "resolution_rationale": str(rationale),
+                "resolution_evidence_ids": normalized_evidence,
+                "resolution_rationale": rationale.strip(),
                 "resolution_method": "append_only_resolution_v1",
             },
         )
-        self.add_all([revised])
+        if not self.add_all([revised]):
+            raise ValueError("a matching resolution is already current")
         return revised
+
+    @staticmethod
+    def is_attributed_resolution(record: ContradictionRecord) -> bool:
+        """Recognize recorded provenance, without claiming independent verification."""
+        if record.status != "resolved" or not isinstance(record.resolution, str) or not record.resolution.strip():
+            return False
+        metadata = record.metadata
+        evidence = metadata.get("resolution_evidence_ids")
+        rationale = metadata.get("resolution_rationale")
+        if metadata.get("resolution_method") != "append_only_resolution_v1" or not isinstance(evidence, (list, tuple)) or not evidence:
+            return False
+        if any(not isinstance(item, str) or not item.strip() for item in evidence):
+            return False
+        if not isinstance(rationale, str) or not rationale.strip():
+            return False
+        try:
+            return datetime.fromisoformat(record.resolved_at).tzinfo is not None
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _tokens(text: str) -> set[str]:

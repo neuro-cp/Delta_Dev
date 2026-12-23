@@ -66,6 +66,7 @@ def run_condition(brain, *, seed, steps, mode, connectivity_mode):
     runtime = BrainRuntime(deepcopy(brain), dt=0.01, connectivity_mode=connectivity_mode)
     if mode == "no_propagation":
         runtime._propagate_connectivity = lambda relief: None
+        runtime.enable_local_pfc = False
     pfc = runtime.region_states["pfc"]["populations"]
     md = runtime.region_states["md"]["populations"]
     policy = pfc["L5_POLICY_A"]
@@ -151,12 +152,72 @@ def audit(brain, *, seed=13, steps=30, connectivity_mode="legacy"):
     }
 
 
+def channel_trial(brain, *, seed, steps, condition, dt=0.25):
+    """Stream rates and choices without retaining a whole-brain trace."""
+    if condition not in {"rest", "A", "B", "equal", "uncoupled", "reversal", "no_brake"}:
+        raise ValueError("unknown condition")
+    if not 12 <= steps <= 500 or not 0 < dt <= 1:
+        raise ValueError("use 12 to 500 steps and 0 < dt <= 1")
+    previous = random.getstate()
+    try:
+        random.seed(seed)
+        runtime = BrainRuntime(deepcopy(brain), dt=dt, connectivity_mode="coupled")
+        runtime.enable_local_pfc = condition != "uncoupled"
+        pfc = runtime.region_states["pfc"]["populations"]
+        relay = runtime.region_states["md"]["populations"]["RELAY_CELLS"]
+        if condition == "no_brake":
+            for cell in pfc["INTERNEURONS"]:
+                cell.gain = 0.0
+        peak_clamped = peak_gain = peak_md = 0
+        samples = []
+        commitments = []
+        for i in range(steps):
+            if condition == "reversal":
+                stimulus = "A" if i < steps // 2 else "B"
+            elif i >= 2 * steps // 3 or condition == "rest":
+                stimulus = ""
+            elif condition == "equal":
+                stimulus = "AB"
+            else:
+                stimulus = "B" if condition == "B" else "A"
+            for key in stimulus:
+                runtime.inject_stimulus("PFC", "L5_POLICY_" + key, magnitude=0.4)
+            runtime.step()
+            decision = runtime.get_decision_state()
+            if decision and decision["step"] == runtime.step_count:
+                commitments.append({"winner": decision["winner"], "step": decision["step"]})
+            if not all(math.isfinite(c.activity) and math.isfinite(c.output()) for c in runtime._all_pops):
+                raise ArithmeticError("non-finite physiology")
+            peak_clamped = max(peak_clamped, sum(c.activity >= c.clamp_max for c in runtime._all_pops))
+            peak_gain = max(peak_gain, runtime.context.stats()["max_gain"])
+            md = sum(c.output() for c in relay) / len(relay)
+            peak_md = max(peak_md, md)
+            if i+1 in {steps // 2, 2 * steps // 3, steps}:
+                dom = runtime._last_striatum_snapshot["dominance"]
+                samples.append({"step": i+1, "md": round(md, 7),
+                    "A_minus_B": round(dom["L5_POLICY_A"] - dom["L5_POLICY_B"], 5),
+                    "rates": {k: round(sum(c.output() for c in pfc[k]) / len(pfc[k]), 5)
+                              for k in ("L5_POLICY_A", "L5_POLICY_B", "INTERNEURONS")}})
+        return {"seed": seed, "condition": condition, "dt": dt, "steps": steps,
+                "decision": runtime.get_decision_state(), "commitments": commitments, "samples": samples,
+                "peak_md": round(peak_md, 7), "peak_context_bias": round(peak_gain, 5),
+                "peak_at_upper_clamp": peak_clamped, "assemblies": len(runtime._all_pops)}
+    finally:
+        random.setstate(previous)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=13)
     parser.add_argument("--steps", type=int, default=30)
-    parser.add_argument("--connectivity-mode", choices=("legacy", "delayed", "targeted"), default="legacy")
+    parser.add_argument("--connectivity-mode", choices=("legacy", "delayed", "targeted", "coupled"), default="legacy")
+    parser.add_argument("--channels", action="store_true", help="run the coupled action-channel ablations")
     args = parser.parse_args()
+    if args.channels:
+        brain = load_brain()
+        for condition in ("rest", "A", "B", "equal", "uncoupled", "reversal", "no_brake"):
+            print(json.dumps(channel_trial(brain, seed=args.seed, steps=args.steps, condition=condition)), flush=True)
+        return
     print(json.dumps(audit(load_brain(), seed=args.seed, steps=args.steps, connectivity_mode=args.connectivity_mode), indent=2))
 
 

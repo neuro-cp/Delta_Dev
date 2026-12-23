@@ -62,6 +62,18 @@ class AssemblyDifferentiationAdapter:
                     f"{region_name}.py exists but defines no differentiate()"
                 )
 
+            if getattr(runtime, "connectivity_mode", None) == "coupled" and region_name in {"pfc", "striatum"}:
+                # The compiler allocates expected_n cells per population. Give
+                # homologous action channels the same phenotype distribution.
+                for cells in runtime.region_states[region_name]["populations"].values():
+                    groups = {}
+                    for cell in cells[:expected_n]:
+                        groups.setdefault(getattr(cell, "policy_channel", None), []).append(cell)
+                    for group in groups.values():
+                        module.differentiate(region_name=region_name, assemblies=group,
+                                             seed=cls._region_seed(region_name))
+                continue
+
             bounded = (
                 assemblies
                 if len(assemblies) <= expected_n

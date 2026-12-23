@@ -6,3 +6,4 @@ from typing import Set
 class RecallQuery:
     active_regions: Set[str]
     decision_present: bool
+    active_cues: frozenset[str] = frozenset()

@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
-from knowledge.justification_engine import JustificationReport
 from knowledge.semantic_record import SemanticKnowledgeRecord
+from knowledge.justification_engine import JustificationReport
 
 
 class SemanticKnowledgeStore:
@@ -36,26 +37,33 @@ class SemanticKnowledgeStore:
         justification: JustificationReport,
         reason: str,
     ) -> SemanticKnowledgeRecord:
-        now = datetime.now(timezone.utc).isoformat()
-        revision = SemanticKnowledgeRecord(
+        """Append an explicitly justified revision of a current semantic record."""
+        if not any(item == record for item in self.latest()):
+            raise ValueError("semantic record must be current in this store")
+        if not str(reason).strip():
+            raise ValueError("revision reason is required")
+        if not isinstance(justification, JustificationReport) or not math.isfinite(justification.confidence) or not 0 <= justification.confidence <= 1:
+            raise ValueError("revision requires a bounded justification report")
+        if justification.source_concept_id != record.concept_id:
+            raise ValueError("justification must target the current concept")
+        lineage = record.metadata.get("explicit_revision_ancestors", [])
+        if not isinstance(lineage, (list, tuple)):
+            lineage = []
+        lineage = [item for item in lineage if isinstance(item, str) and item]
+        revision = replace(
+            record,
             concept_id=str(uuid.uuid4()),
-            created_at=record.created_at,
-            updated_at=now,
-            concept=record.concept,
-            definition=record.definition,
+            updated_at=datetime.now(timezone.utc).isoformat(),
             confidence=justification.confidence,
             supporting_evidence=list(record.supporting_evidence),
             contradicting_evidence=list(record.contradicting_evidence),
             relationship_ids=list(record.relationship_ids),
-            creation_source=record.creation_source,
-            last_validation=now,
-            revision_history=list(
-                dict.fromkeys([*record.revision_history, record.concept_id])
-            ),
+            revision_history=list(dict.fromkeys([*record.revision_history, record.concept_id])),
             metadata={
                 **record.metadata,
                 "previous_concept_id": record.concept_id,
-                "revision_reason": str(reason),
+                "explicit_revision_ancestors": list(dict.fromkeys([*lineage, record.concept_id])),
+                "revision_reason": str(reason).strip(),
                 "justification": justification.to_metadata(),
             },
         )
@@ -102,23 +110,15 @@ class SemanticKnowledgeStore:
         self,
         text: str,
         *,
-        threshold: float = 0.82,
+        threshold: float = 1.0,
     ) -> SemanticKnowledgeRecord | None:
-        query_tokens = self._tokens(text)
+        """Exact normalized identity only; threshold is retained for API compatibility."""
         normalized = self._normalize(text)
-        if not query_tokens:
+        if not normalized:
             return None
 
         for record in self.latest():
-            candidate_text = record.concept + " " + record.definition
             if normalized == self._normalize(record.definition):
-                return record
-            record_tokens = self._tokens(candidate_text)
-            if not record_tokens:
-                continue
-            overlap = len(query_tokens & record_tokens)
-            union = len(query_tokens | record_tokens)
-            if union and (overlap / union) >= threshold:
                 return record
         return None
 
@@ -128,4 +128,5 @@ class SemanticKnowledgeStore:
 
     @staticmethod
     def _normalize(text: str) -> str:
-        return " ".join(sorted(SemanticKnowledgeStore._tokens(text)))
+        # Similarity belongs in retrieval, not identity: order and negation matter.
+        return " ".join(str(text).casefold().split())

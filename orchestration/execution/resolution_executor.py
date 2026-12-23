@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import ast
 import json
+import math
+import operator
 import re
 from typing import Any
 
@@ -20,6 +23,7 @@ class ResolutionExecutor:
         self,
         *,
         model_router=None,
+        context_resolver=None,
         answer_memory=None,
         recall_bridge=None,
         replay_recall_pipeline=None,
@@ -28,6 +32,7 @@ class ResolutionExecutor:
         learning_bundle_factory=None,
     ) -> None:
         self._model_router = model_router
+        self._context_resolver = context_resolver
         self._answer_memory = answer_memory
         self._recall_bridge = recall_bridge
         self._replay_recall_pipeline = replay_recall_pipeline
@@ -41,6 +46,18 @@ class ResolutionExecutor:
 
     def execute(self, inquiry, plan) -> ExecutionResult:
         route = getattr(plan, "selected_route_type", "") or ""
+        metadata = getattr(inquiry, "metadata", {}) or {}
+        if "working_memory" in metadata:
+            # A previous answer to the same question cannot authorize reuse
+            # across a change of conversation, context or evidence.
+            if route == "deterministic_solver":
+                return self._execute_solver(inquiry, plan)
+            if self._context_resolver is not None:
+                resolved = self._context_resolver(inquiry, plan)
+                if resolved is not None:
+                    return resolved
+            if self._replay_recall_pipeline is None:
+                return self._execute_llm(inquiry, plan)
         print(f"\n[ROUTING] selected route = {route}")
 
         query_text = getattr(inquiry, "raw_text", "") or ""
@@ -48,7 +65,7 @@ class ResolutionExecutor:
         # ---------------------------------
         # MEMORY LOOKUP
         # ---------------------------------
-        memory_hit = self._lookup_memory(query_text)
+        memory_hit = None if "working_memory" in metadata else self._lookup_memory(query_text)
 
         print("\n[MEMORY DEBUG]")
         print("query:", query_text)
@@ -85,7 +102,7 @@ class ResolutionExecutor:
                     None
                 )
                 # fallback symbolic recovery via AnswerMemory
-                mem = self._answer_memory.lookup(query_text) if self._answer_memory else None
+                mem = memory_hit
 
                 enriched.append(
                     type("RecallEnriched", (), {
@@ -167,14 +184,8 @@ class ResolutionExecutor:
 
     def _execute_solver(self, inquiry, plan) -> ExecutionResult:
         raw_text = getattr(inquiry, "raw_text", "") or ""
-        expression = self._extract_expression(raw_text)
-
-        print("\n[SOLVER DEBUG]")
-        print("raw_text:", raw_text)
-        print("expression:", expression)
-        print("----------------")
-
         try:
+            expression = self._extract_expression(raw_text)
             value = self._safe_eval(expression)
         except Exception as exc:
             print(f"[SOLVER] failed: {exc}")
@@ -227,13 +238,6 @@ class ResolutionExecutor:
 
         parsed_answer = self._extract_answer(raw_output)
         final_output = parsed_answer if parsed_answer else raw_output.strip()
-
-        print("\n[LLM DEBUG]")
-        print("raw_output:", raw_output)
-        print("parsed_answer:", parsed_answer)
-        print("final_output:", final_output)
-        print("confidence:", confidence)
-        print("----------------")
 
         return ExecutionResult(
             plan_id=plan.plan_id,
@@ -301,7 +305,8 @@ class ResolutionExecutor:
 
         expr = expr.rstrip(" ?.=")
         expr = expr.replace("^", "**")
-        expr = re.sub(r"[^0-9\+\-\*\/\(\)\.\%\s]", "", expr)
+        if not re.fullmatch(r"[0-9+*/().%\s-]{1,256}", expr):
+            raise ValueError("Expected bounded arithmetic only")
         expr = " ".join(expr.split())
 
         if not expr:
@@ -310,14 +315,29 @@ class ResolutionExecutor:
         return expr
 
     def _safe_eval(self, expression: str):
-        allowed_names = {}
-        code = compile(expression, "<solver>", "eval")
+        operations = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+                      ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
+                      ast.Mod: operator.mod, ast.Pow: operator.pow}
 
-        for name in code.co_names:
-            if name not in allowed_names:
-                raise ValueError(f"Illegal token in expression: {name}")
+        def visit(node):
+            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+                value = node.value
+            elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+                value = visit(node.operand) * (-1 if isinstance(node.op, ast.USub) else 1)
+            elif isinstance(node, ast.BinOp) and type(node.op) in operations:
+                a, b = visit(node.left), visit(node.right)
+                if isinstance(node.op, ast.Pow) and abs(b) > 256:
+                    raise ValueError("Exponent exceeds solver budget")
+                value = operations[type(node.op)](a, b)
+            else:
+                raise ValueError("Unsupported arithmetic")
+            if isinstance(value, int) and value.bit_length() > 2048:
+                raise ValueError("Integer exceeds solver budget")
+            if not isinstance(value, int) and (not isinstance(value, float) or not math.isfinite(value)):
+                raise ValueError("Expected finite real result")
+            return value
 
-        return eval(code, {"__builtins__": {}}, allowed_names)
+        return visit(ast.parse(expression, mode="eval").body)
 
     def _extract_answer(self, raw_output: str) -> str:
         if not raw_output:

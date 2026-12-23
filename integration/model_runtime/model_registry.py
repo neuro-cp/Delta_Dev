@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict
 
+_DEFAULT_MODEL_ROOT = Path(r"G:\models")
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -32,7 +34,10 @@ def model_root() -> Path:
     configured = os.getenv("DELTA_MODEL_ROOT", "").strip()
     if configured:
         return Path(configured)
-    return Path(r"G:\models")
+    if _DEFAULT_MODEL_ROOT.exists():
+        return _DEFAULT_MODEL_ROOT
+    desktop_models = Path.home() / "Desktop" / "models"
+    return desktop_models if desktop_models.is_dir() else _DEFAULT_MODEL_ROOT
 
 
 def discover_local_models(root: str | Path | None = None) -> Dict[str, ModelSpec]:

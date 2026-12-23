@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delta</title>
+  <link rel="icon" href="delta.svg">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand"><img src="delta.svg" alt="">Delta
+      <button class="icon" id="collapse" aria-label="Close sidebar" data-icon="ChevronsLeft"></button>
+    </div>
+    <button id="new" class="primary" data-icon="Plus">New chat</button>
+    <button id="memory" data-icon="BookOpen">Memory</button>
+    <h2>Recent</h2>
+    <nav id="history" aria-label="Recent conversations"></nav>
+    <div id="status">On this computer</div>
+  </aside>
+  <button id="backdrop" aria-label="Close navigation"></button>
+  <main>
+    <header>
+      <button class="icon" id="expand" aria-label="Open sidebar" data-icon="PanelLeftOpen"></button>
+      <label class="model" title="Optional local reference source">
+        <select id="model" aria-label="Information source"></select><span data-icon="ChevronDown"></span>
+      </label>
+      <button class="icon" id="settings" aria-label="Settings" data-icon="Settings"></button>
+    </header>
+    <section id="chat">
+      <div id="messages" aria-live="polite"></div>
+      <div id="landing"><img src="delta.svg" alt=""><h1>What’s on your mind?</h1></div>
+      <form id="composer">
+        <textarea id="question" aria-label="Message" placeholder="Ask Delta anything..." maxlength="1500" rows="2"></textarea>
+        <div class="row">
+          <button type="button" id="teach" data-icon="BookPlus">Teach Delta</button>
+          <button class="icon primary" id="send" aria-label="Send" data-icon="ArrowUp"></button>
+        </div>
+      </form>
+      <div id="shortcuts">
+        <button id="recall" data-icon="Clock3">Recall a memory</button>
+        <button id="example" data-icon="Sparkles">Try an example</button>
+      </div>
+    </section>
+    <section id="library" hidden>
+      <div class="row"><h1>Memory</h1><button id="add" class="primary" data-icon="Plus">Teach Delta</button></div>
+      <div id="search"><span data-icon="Search"></span><input id="filter" type="search" aria-label="Search memory" placeholder="Search memory"></div>
+      <div id="records"></div>
+    </section>
+  </main>
+  <dialog aria-labelledby="title">
+    <div class="row"><h2 id="title"></h2><button id="close" class="icon" data-icon="X" aria-label="Close"></button></div>
+    <div id="panel"></div>
+    <p id="warning" role="alert"></p>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>

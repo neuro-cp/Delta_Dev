@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.population_model import PopulationModel
 from engine.competition import CompetitionKernel
-from engine.runtime_context import RuntimeContext
+from engine.runtime_context import GLOBAL_CONTEXT_KEY, RuntimeContext
 from engine.context_hooks import PFCContextHook
 from engine.salience.salience_field import SalienceField
 from persistence.persistence_core import BasalGangliaPersistence
 from engine.decision_bias import DecisionBias
 from engine.decision_fx.adapter import DecisionFXAdapter
 from memory.working_state.pfc_adapter import PFCAdapter
+from memory.working_state.working_policy import WorkingPolicy
 from engine.execution.execution_target import ExecutionTarget
 from engine.control.control_hook import ControlHook
 from engine.control.control_state import ControlState
@@ -78,8 +80,8 @@ class BrainRuntime:
 
     def __init__(self, brain: Dict[str, Any], dt: float = 0.01, *, competition_trace_path: str | Path | None = None,
                  connectivity_mode: str = "legacy"):
-        if connectivity_mode not in {"legacy", "delayed", "targeted"}:
-            raise ValueError("connectivity_mode must be 'legacy', 'delayed', or 'targeted'")
+        if connectivity_mode not in {"legacy", "delayed", "targeted", "coupled"}:
+            raise ValueError("connectivity_mode must be 'legacy', 'delayed', 'targeted', or 'coupled'")
         self.brain = brain
         self.dt = float(dt)
         self.time = 0.0
@@ -187,7 +189,7 @@ class BrainRuntime:
 
         # ---------------- PFC working state adapter ----------------
         self.enable_pfc_adapter = True
-        self.pfc_adapter = PFCAdapter(enable=True)
+        self.pfc_adapter = PFCAdapter(enable=True, policy=WorkingPolicy(allow_override=connectivity_mode == "coupled"))
       
         # ---------------- GPi gating ----------------
         self.enable_gpi_disinhibition = True
@@ -200,13 +202,16 @@ class BrainRuntime:
         self._all_pops: List[PopulationModel] = []
         self._stim_queue: List[Tuple[str, Optional[str], Optional[int], float]] = []
         self.connectivity_mode = connectivity_mode
+        self.enable_local_pfc = connectivity_mode == "coupled"
         self._pending_connectivity: Dict[int, Tuple[PopulationModel, float]] = {}
+        self._recall_registry = ()
         self._region_key_by_label: Dict[str, str] = {}
         self._urgency_gain: float = 1.0
 
         # ---------------- Decision latch ----------------
         self._decision_fired = False
         self._decision_counter = 0
+        self._decision_leader = None
         self._decision_state: Optional[Dict[str, Any]] = None
         self._control_state: Optional[ControlState] = None
 
@@ -218,6 +223,13 @@ class BrainRuntime:
             )
 
         self._build(brain)
+        if connectivity_mode == "coupled":
+            self.competition_kernel.channel_key = "policy_channel"
+            for region, names in (("pfc", ("L5_PYRAMIDAL_B",)), ("striatum", ("D1_MSN", "D2_MSN"))):
+                groups = self.region_states.get(region, {}).get("populations", {})
+                for name in names:
+                    for i, cell in enumerate(groups.get(name, ())):
+                        cell.policy_channel = ("L5_POLICY_A", "L5_POLICY_B")[i % 2]
 
         # ---------------- Assembly differentiation (STRUCTURAL, compile-time) ----------------
         try:
@@ -382,6 +394,11 @@ class BrainRuntime:
                 for i in range(n_assemblies):
                     params = dict(self.global_pop_dyn)
                     params.update(pop_blob)
+                    if self.connectivity_mode == "coupled":
+                        params.update(pop_blob.get("dynamics") or {})
+                        # Projection sign belongs to the sender's synapse.
+                        # Incoming sensory drive must excite an interneuron.
+                        params["sign"] = 1.0
                     params["size"] = size
 
                     pop = PopulationModel.from_params(
@@ -389,6 +406,13 @@ class BrainRuntime:
                         default_assembly_id=f"{region_key}:{pop_id}:{i}",
                         global_defaults=self.global_pop_dyn,
                     )
+                    if self.connectivity_mode == "coupled":
+                        # PopulationModel integrates its tonic controller per
+                        # step, while its activity integrates in time units.
+                        # The controller corrects error around the baseline;
+                        # starting it at the target would apply baseline twice.
+                        pop.tonic = 0.0
+                        pop.tonic_gain *= self.dt
                     plist.append(pop)
                     self._all_pops.append(pop)
 
@@ -445,6 +469,8 @@ class BrainRuntime:
                         gain *= self._psm_gain_cache.get(p.assembly_id, 1.0)
                     if self.enable_context:
                         gain *= self.context.get_gain(p.assembly_id)
+                        if self.connectivity_mode == "coupled" and region_key == "pfc":
+                            gain *= self.context.get_gain(p.assembly_id, domain="replay")
                     if self.enable_salience:
                         sal = self.salience.get(p.assembly_id)
                         if self.enable_urgency:
@@ -470,6 +496,14 @@ class BrainRuntime:
         # 3. Striatum competition + BG persistence
         if self.enable_competition:
             self._step_striatum()
+            if self.connectivity_mode == "coupled":
+                # CompetitionKernel writes transient inhibition after cell.step.
+                # Consume it once at the next physiology boundary.
+                for group in self.region_states.get("striatum", {}).get("populations", {}).values():
+                    for cell in group:
+                        if cell.input:
+                            self._add_connectivity_input(cell, cell.input)
+                            cell.input = 0.0
 
         # 4. GPi disinhibition (gate computation)
         relief = self._compute_gpi_relief()
@@ -557,10 +591,12 @@ class BrainRuntime:
 
         # 6. Decision latch (creates _decision_state)
         self._evaluate_decision_latch(relief)
+        decision_event = self._decision_state is not None and (
+            self.connectivity_mode != "coupled" or self._decision_state["step"] == self.step_count
+        )
 
         # 6a. Episodic observation (READ-ONLY, Phase 5)
         if hasattr(self, "episode_hook"):
-            decision_event = self._decision_state is not None
             self.episode_hook.step(
                 step=self.step_count,
                 decision_event=decision_event,
@@ -606,7 +642,7 @@ class BrainRuntime:
                 )
 
         # 9. Decision FX (post-commit, advisory only)
-        if self.enable_decision_fx and self._decision_state is not None:
+        if self.enable_decision_fx and decision_event:
             self.decision_fx.apply(
                 decision_state=self._decision_state,
                 dominance=getattr(self, "_last_striatum_snapshot", {}).get("dominance", {}),
@@ -614,6 +650,8 @@ class BrainRuntime:
 
         # 10. Connectivity propagation + thalamic gating
         self._propagate_connectivity(relief)
+        if self.enable_local_pfc:
+            self._propagate_local_pfc()
 
         # 12. Advance time
         self.time += self.dt
@@ -685,7 +723,14 @@ class BrainRuntime:
             return
 
         assemblies = [p for plist in pfc["populations"].values() for p in plist]
-        if assemblies:
+        if assemblies and self.connectivity_mode == "coupled":
+            # Use a population mean rather than 1200 independent additions.
+            # Decay owns the falling edge. Do not integrate a stationary signal.
+            excess = sum(max(0.0, p.output() - self.pfc_context.activity_threshold)
+                         for p in assemblies) / len(assemblies)
+            target = min(1.0, excess * self.pfc_context.injection_gain)
+            self.context.add_global_gain(max(0.0, target - self.context.get_bias(GLOBAL_CONTEXT_KEY)))
+        elif assemblies:
             self.pfc_context.apply(assemblies, self.context)
 
         # PFC working-state gain (advisory, post-decision)
@@ -704,7 +749,7 @@ class BrainRuntime:
                 bridge_result = self.recall_runtime_adapter.apply_packet(
                     packet=packet,
                     gate=self.execution_gate,
-                    identity_map={"PFC_CONTEXT_GAIN": 1.0},
+                    identity_map={"PFC_CONTEXT_GAIN": 0.0 if self.connectivity_mode == "coupled" else 1.0},
                 )
 
                 recall_context_gain = bridge_result.applied_targets.get(
@@ -716,8 +761,13 @@ class BrainRuntime:
             gated_gain = self.execution_gate.apply(
                 target=ExecutionTarget.PFC_CONTEXT_GAIN,
                 value=combined_gain,
-                identity=1.0,
+                identity=0.0 if self.connectivity_mode == "coupled" else 1.0,
             )
+            if self.connectivity_mode == "coupled" and self._recall_registry and recall_context_gain > 0:
+                # Bound the additional context relative to current bias, not
+                # just per-step injection, so replay cannot amplify indefinitely.
+                headroom = max(0.0, 0.25 - self.context.get_bias("pfc", domain="replay"))
+                self.context.add_gain("pfc", min(headroom, max(0.0, gated_gain) * self.dt), domain="replay")
 
                    
     def _step_striatum(self) -> None:
@@ -728,6 +778,12 @@ class BrainRuntime:
         assemblies = []
         for plist in striatum["populations"].values():
             for p in plist:
+                if self.connectivity_mode == "coupled":
+                    # D1/D2 are pathways, not alternative actions. The direct
+                    # pathway carries policy competition; D2 still drives GPe.
+                    if getattr(p, "policy_channel", None) and p.subpopulation == "D1":
+                        assemblies.append(p)
+                    continue
                 if getattr(p, "subpopulation", None) is None:
                     continue
 
@@ -759,7 +815,7 @@ class BrainRuntime:
         if self.enable_context:
             for p in assemblies:
                 external_gain[p.assembly_id] = self.context.get_gain(p.assembly_id)
-                ch = getattr(p, "subpopulation", None) or "default"
+                ch = getattr(p, self.competition_kernel.channel_key, None) or "default"
                 b = self.context.get_bias(p.assembly_id)
                 if b is not None:
                     external_bias.setdefault(ch, []).append(float(b))
@@ -779,10 +835,12 @@ class BrainRuntime:
             "dominance": dict(self.competition_kernel.last_dominance_map),
             "instant": dict(self.competition_kernel.last_instantaneous_map),
             "routing": {
-                p.assembly_id: p.subpopulation for p in assemblies
+                p.assembly_id: getattr(p, self.competition_kernel.channel_key) for p in assemblies
             },
             "time": self.time,
         }
+        if self.connectivity_mode == "coupled":
+            self._last_striatum_snapshot["policy_evidence"] = self._policy_evidence()
 
 
         if self.enable_persistence:
@@ -791,6 +849,32 @@ class BrainRuntime:
                 if p.output() >= max_out * 0.95:
                     self.bg_persistence.reinforce(p.assembly_id, amount=0.02)
             self.bg_persistence.step(self.dt)
+
+    def _policy_evidence(self) -> dict:
+        """Require a differential input upstream, not just normalized noise.
+
+        Pair like phenotypes. A two-standard-error margin is a conservative
+        heuristic here, not a statistical test (the assemblies are coupled).
+        """
+        groups = self.region_states.get("pfc", {}).get("populations", {})
+        left = groups.get("L5_POLICY_A", ())
+        right = groups.get("L5_POLICY_B", ())
+        output = groups.get("L5_PYRAMIDAL_B", ())
+        policy = self._paired_evidence(left, right)
+        projection = self._paired_evidence(output[::2], output[1::2])
+        leader = policy["leader"] if policy["leader"] == projection["leader"] else None
+        return {"leader": leader, "policy": policy, "projection": projection}
+
+    def _paired_evidence(self, left, right):
+        if not left or len(left) != len(right):
+            return {"leader": None}
+        differences = [a.output() - b.output() for a, b in zip(left, right)]
+        n = len(differences)
+        mean = math.fsum(differences) / n
+        variance = math.fsum((value - mean) ** 2 for value in differences) / max(1, n - 1)
+        floor = max(2 * math.sqrt(variance / n), self.pfc_context.activity_threshold)
+        leader = ("L5_POLICY_A" if mean > 0 else "L5_POLICY_B") if abs(mean) > floor else None
+        return {"leader": leader, "difference": mean, "floor": floor}
 
     def _compute_gpi_relief(self) -> float:
         if not self.enable_gpi_disinhibition:
@@ -812,32 +896,43 @@ class BrainRuntime:
         relief = 1.0 - self.gpi_gain * gpi_mean
         return max(self.gpi_floor, min(1.0, relief))
     
+    def bind_recall_entries(self, entries) -> None:
+        """Explicit, non-executing snapshot. Do not scan or promote persisted data."""
+        from memory.replay_recall.replay_recall_pipeline import RecallEntry
+        checked = []
+        for entry in entries:
+            if not isinstance(entry, RecallEntry) or not 1 <= entry.recurrence_count <= 1000:
+                raise ValueError("invalid recall entry")
+            regions = entry.tags.get("regions", ())
+            if not isinstance(regions, (list, tuple, set, frozenset)) or not regions:
+                raise ValueError("runtime recall needs explicit region tags")
+            names = frozenset(self._resolve_region_key(name) for name in regions)
+            if None in names:
+                raise ValueError("unknown recall region")
+            checked.append(RecallEntry(entry.semantic_id, {"regions": names,
+                "decision_present": entry.tags.get("decision_present")}, entry.recurrence_count))
+        self._recall_registry = tuple(checked)
+
     def _compute_recall_packet(self):
         """
         Collects recall-driven influence proposals.
         Execution-neutral. Pure packet construction.
         """
-        try:
-            from memory.replay_recall.pipeline import ReplayRecallPipeline
-            from memory.influence_arbitration.influence_packet import InfluencePacket
-        except ImportError:
-            from memory.influence_arbitration.influence_packet import InfluencePacket
+        from memory.influence_arbitration.influence_packet import InfluencePacket
+        from memory.replay_recall.recall_query import RecallQuery
+        from memory.replay_recall.replay_recall_pipeline import ReplayRecallPipeline, influence_packet
+        if not self._recall_registry:
             return InfluencePacket(targets={})
-
-        if not hasattr(self, "_recall_pipeline"):
-            self._recall_pipeline = ReplayRecallPipeline()
-
-        suggestions = self._recall_pipeline.query(runtime=self)
-
-        # Convert suggestions → InfluencePacket
-        targets = {}
-        for s in suggestions:
-            targets[s.target] = targets.get(s.target, 0.0) + float(s.magnitude)
-            
-        return InfluencePacket(targets=targets)
+        active = {key for key, region in self.region_states.items()
+                  if any(cell.output() > self.pfc_context.activity_threshold
+                         for cells in region["populations"].values() for cell in cells)}
+        query = RecallQuery(active, self._decision_state is not None)
+        matches = [r for r in self._recall_registry if active.intersection(r.tags["regions"])]
+        return influence_packet(ReplayRecallPipeline().run(matches, query))
 
     def _evaluate_decision_latch(self, relief: float) -> None:
-        if self._decision_fired:
+        coupled = getattr(self, "connectivity_mode", "legacy") == "coupled"
+        if self._decision_fired and not coupled:
             return
 
         snap = getattr(self, "_last_striatum_snapshot", None)
@@ -864,15 +959,24 @@ class BrainRuntime:
             if self._test_coincidence_steps <= 0:
                 self._test_coincidence_enabled = False
 
-# ------------------------------------------------------------
-# Normal latch logic (unchanged)
-# ------------------------------------------------------------
-
-
+        # A commitment remains visible while a challenger accumulates
+        # support. Only the coupled mode can supersede an earlier decision.
+        if coupled and self._decision_state and snap.get("winner") == self._decision_state["winner"]:
+            self._decision_counter = 0
+            return
         if (
             delta >= self.DECISION_DOMINANCE_THRESHOLD
             and relief >= self.DECISION_RELIEF_THRESHOLD
         ):
+            if coupled:
+                winner = snap.get("winner")
+                if (winner not in dom or dom[winner] != vals[0]
+                        or snap.get("policy_evidence", {}).get("leader") != winner):
+                    self._decision_counter = 0
+                    return
+                if winner != self._decision_leader:
+                    self._decision_counter = 0
+                self._decision_leader = winner
             self._decision_counter += 1
         else:
             self._decision_counter = 0
@@ -886,6 +990,8 @@ class BrainRuntime:
                 "delta_dominance": delta,
                 "relief": relief,
             }
+            if coupled:
+                self._decision_state["policy_evidence"] = dict(snap["policy_evidence"])
 
             if self.enable_pfc_adapter:
                 self.pfc_adapter.ingest_decision(
@@ -910,7 +1016,38 @@ class BrainRuntime:
                     step=self.step_count,
                 )
 
+    def _propagate_local_pfc(self) -> None:
+        """Experimental layer-to-layer propagation; no learned policy identity.
+
+        Relay the two candidate channels separately to the declared output
+        population. Shared inhibition is delayed like all other projections.
+        Local coefficients are experimental, not measured biological constants.
+        """
+        pops = self.region_states.get("pfc", {}).get("populations", {})
+        if not pops:
+            return
+        def mean(name):
+            group = pops.get(name, ())
+            return sum(p.output() for p in group) / len(group) if group else 0.0
+
+        workspace = mean("L2_3_PYRAMIDAL")
+        policies = {name: mean(name) for name in ("L5_POLICY_A", "L5_POLICY_B")}
+        policy = sum(policies.values()) / 2
+        brake = 0.4 * mean("INTERNEURONS")
+        for cell in pops.get("L5_PYRAMIDAL_B", ()):
+            self._add_connectivity_input(cell, 0.6 * policies[cell.policy_channel] - brake)
+        for name, drive in (
+            ("L5_POLICY_A", 0.5 * workspace - brake),
+            ("L5_POLICY_B", 0.5 * workspace - brake),
+            ("L6_PYRAMIDAL", 0.3 * (workspace + policy) - brake),
+            ("INTERNEURONS", 0.5 * (workspace + policy)),
+        ):
+            for cell in pops.get(name, ()):
+                self._add_connectivity_input(cell, drive)
+
     def _propagate_connectivity(self, relief: float) -> None:
+        md_inputs = []
+        md_shunt = 0.0
         fx_gain = (
             self.decision_fx.get_thalamic_gain_modifier()
             if self.enable_decision_fx and self._decision_state is not None
@@ -923,7 +1060,7 @@ class BrainRuntime:
                 continue
 
             for out in outputs:
-                source_population = out.get("source_population") if self.connectivity_mode == "targeted" else None
+                source_population = out.get("source_population") if self.connectivity_mode in ("targeted", "coupled") else None
                 if source_population:
                     src_pops = [p for name, plist in state["populations"].items()
                                 if str(name).lower() == str(source_population).lower() for p in plist]
@@ -931,7 +1068,18 @@ class BrainRuntime:
                     src_pops = [p for plist in state["populations"].values() for p in plist]
                 if not src_pops:
                     continue
-                src_drive = sum(p.output() for p in src_pops) / len(src_pops)
+                if self.connectivity_mode == "coupled":
+                    definitions = state["def"].get("populations", {})
+                    total = 0.0
+                    for name, group in state["populations"].items():
+                        if source_population and name.casefold() != str(source_population).casefold():
+                            continue
+                        definition = definitions.get(name, {})
+                        inhibitory = definition.get("neuron_type") == "inhibitory" or definition.get("sign", 1) < 0
+                        total += (-1 if inhibitory else 1) * sum(cell.output() for cell in group)
+                    src_drive = total / len(src_pops)
+                else:
+                    src_drive = sum(p.output() for p in src_pops) / len(src_pops)
                 target_label = (
                     out.get("target")
                     or out.get("region")
@@ -966,7 +1114,24 @@ class BrainRuntime:
 
                 gain = routing_gain * (self._urgency_gain if self.enable_urgency else 1.0)
 
-                if src_key.lower() == "gpi" and tgt_key.lower() == "md":
+                if self.connectivity_mode == "coupled" and tgt_key == "md":
+                    # GPi is a multiplicative gate on relay afferents, not a
+                    # second additive drive (which silences the low-rate MD).
+                    if src_key == "trn":
+                        md_shunt += max(0.0, -src_drive * strength * gain)
+                    elif src_key != "gpi":
+                        md_inputs.append((target_pop, src_drive * strength * gain))
+                elif (self.connectivity_mode == "coupled" and src_key == "pfc" and tgt_key == "striatum"
+                      and source_population == "L5_PYRAMIDAL_B" and not target_pop):
+                    channels = {}
+                    for cell in src_pops:
+                        channels.setdefault(cell.policy_channel, []).append(cell.output())
+                    drives = {k: sum(v) / len(v) for k, v in channels.items()}
+                    for group in self.region_states[tgt_key]["populations"].values():
+                        for cell in group:
+                            channel = getattr(cell, "policy_channel", None)
+                            self._add_connectivity_input(cell, drives.get(channel, src_drive) * strength * gain)
+                elif src_key.lower() == "gpi" and tgt_key.lower() == "md":
                     self._apply_input_to_region(
                         tgt_key,
                         src_drive * strength * relief * fx_gain * gain,
@@ -980,6 +1145,12 @@ class BrainRuntime:
                     )
 
 
+
+        # TRN shunts incoming drive. Aggregating before delivery makes the
+        # outcome independent of the order of the source regions.
+        for population, drive in md_inputs:
+            self._apply_input_to_region("md", drive * relief * fx_gain / (1.0 + md_shunt),
+                                        target_population=population)
 
     def _apply_input_to_region(
         self,

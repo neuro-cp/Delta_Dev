@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from integration.model_runtime.inference_types import CanonicalInferenceResult
 from orchestration.runtime.delta_1_4_live_wikipedia_runtime import (
     handle_live_chat,
@@ -9,6 +11,17 @@ from orchestration.runtime.delta_1_4_live_wikipedia_runtime import (
     wikipedia_query_from_message,
 )
 from orchestration.runtime.live_runtime_behavioral_campaign import run_adaptive_live_runtime_campaign
+
+
+@pytest.fixture(autouse=True)
+def isolated_model_environment(monkeypatch, tmp_path):
+    # The fake provider must not depend on models installed on the operator's
+    # computer or consume a previously approved request from the live ledger.
+    monkeypatch.setenv("DELTA_LOCAL_MODEL_LEDGER_ROOT", str(tmp_path / "ledger"))
+    monkeypatch.setenv("DELTA_MODEL_ROOT", str(tmp_path / "models"))
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "fake-llama-8b.gguf").touch()
 
 
 def _fake_transport(url: str, max_chars: int):
@@ -275,6 +288,8 @@ def test_live_local_model_turn_requires_consent_and_synchronizes_controller_resi
     session, offer = handle_live_chat(session, "Explain the concept of octarine in practical terms.")
     assert offer.route == "local_model_consent_required"
     assert session.pending_local_model_request is not None
+    approved = session.pending_local_model_request["selected_model"]
+    assert approved == "llama"
     assert not manager.calls
 
     session, response = handle_live_chat(session, "yes", provider_manager=manager)
@@ -282,7 +297,7 @@ def test_live_local_model_turn_requires_consent_and_synchronizes_controller_resi
     assert response.route == "live_local_model_inference"
     assert "explicitly approved local inference turn" in response.answer
     assert session.pending_local_model_request is None
-    assert manager.calls and manager.calls[-1]["model_name"] == "llama"
+    assert manager.calls and manager.calls[-1]["model_name"] == approved
     assert response.payload["model_execution"]["model_id"] == "fake-llama-8b"
     assert response.payload["model_execution"]["latency_seconds"] == 0.125
     assert response.payload["provider_calls_performed"] is False

@@ -511,6 +511,7 @@ def execute_bounded_retrieval(
     env: Mapping[str, str] | None = None,
     policy: RetrievalPolicy | None = None,
     opener: Any | None = None,
+    json_text_fields: tuple[str, ...] = (),
 ) -> RetrievalExecutionResult:
     """Perform one explicitly approved RC8 request, retaining only bounded text.
 
@@ -539,6 +540,19 @@ def execute_bounded_retrieval(
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
         return RetrievalExecutionResult(decision, None, {**safety_metadata(), "live_network_call_performed": True}, type(exc).__name__)
     text = raw.decode("utf-8", errors="replace")
+    if json_text_fields:
+        # Select the schema before inspecting the retained data. No metadata
+        # outside this projection may reach the caller or its citation bundle.
+        try:
+            data = json.loads(text) if content_type == "application/json" else None
+            if not isinstance(data, dict):
+                raise ValueError("expected JSON object")
+            selected = {key: data.get(key, "") for key in json_text_fields}
+            if not all(isinstance(value, str) for value in selected.values()):
+                raise ValueError("expected text fields")
+            text = json.dumps(selected, ensure_ascii=False)
+        except (ValueError, RecursionError):
+            return RetrievalExecutionResult(decision, None, {**safety_metadata(), "live_network_call_performed": True}, "invalid_json_fields")
     sanitized, hostile_findings = sanitize_content(text)
     normalized = normalize_url(request.target)
     source_id = stable_id("source", normalized, hashlib.sha256(sanitized.encode("utf-8")).hexdigest())
